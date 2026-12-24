@@ -7,7 +7,7 @@ const DEFAULTS = {version: 2, layout: 'focus', size: 1, gap: 16, captions: false
 
 const clamp = (n, lo, hi, fallback) => Number.isFinite(Number(n)) ? Math.min(hi, Math.max(lo, Number(n))) : fallback;
 
-function source(value) {
+function source(value, workspaceOrigin) {
     if (typeof value !== 'string') return '';
     let cleaned = value.trim().replace(/&amp;/g, '&');
     // Accept "./assets/..." and "/assets/..." as plain "assets/..." references.
@@ -24,8 +24,11 @@ function source(value) {
     // Non-assets sources must be http(s) URLs without embedded credentials.
     try {
         const url = new URL(cleaned);
-        const isHttp = ['http:', 'https:'].includes(url.protocol);
-        return isHttp && !url.username && !url.password ? url.href : '';
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
+        if (url.origin === workspaceOrigin && url.pathname.startsWith('/assets/')) {
+            return source(url.pathname.slice(1) + url.search + url.hash);
+        }
+        return url.href;
     } catch { return ''; }
 }
 
@@ -85,45 +88,53 @@ function markdown(images) {
     ).join('\n');
 }
 
-function textImages(text) {
-    const found = [];
-    const imagePattern = /!\[([^\]]*)\]\(/g;
-    let match;
-    while ((match = imagePattern.exec(text))) {
-        // Each match is "![alt](" followed by either <link> or (link "title").
-        const alt = match[1];
-        let rawTarget = '';
-        if (text[imagePattern.lastIndex] === '<') {
-            const angleEnd = text.indexOf('>', imagePattern.lastIndex);
-            if (angleEnd < 0) continue;
-            rawTarget = text.slice(imagePattern.lastIndex + 1, angleEnd);
-            imagePattern.lastIndex = angleEnd + 1;
+function parseImageLinks(text, workspaceOrigin) {
+    const refs = [], skippedLines = [];
+    for (const [index, rawLine] of text.split(/\r?\n/).entries()) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const images = markdownLinks(line, workspaceOrigin);
+        if (images.length) {
+            refs.push(...images);
+            continue;
         }
-        if (!rawTarget) {
-            // Scan a parenthesized target; a backslash escapes the next character.
-            let depth = 1;
-            let end = imagePattern.lastIndex;
-            for (; end < text.length; end++) {
-                if (text[end] === '\\') { end++; continue; }
-                if (text[end] === '(') depth++;
-                if (text[end] === ')' && --depth === 0) break;
-            }
-            // Drop a trailing "title" after whitespace, then trim.
-            rawTarget = text.slice(imagePattern.lastIndex, end)
-                .replace(/\s+["'][\s\S]*["']\s*$/, '').trim();
-            imagePattern.lastIndex = end + 1;
-        }
-        const src = source(rawTarget);
-        if (src) found.push({src, alt});
+        const src = source(line.replace(/^<|>$/g, ''), workspaceOrigin);
+        if (src) refs.push({src, alt: ''});
+        else skippedLines.push(index + 1);
     }
-    // Fallback: treat each bare line as a plain path or URL.
-    if (!found.length) {
-        for (const line of text.split(/\r?\n/)) {
-            const src = source(line.trim().replace(/^<|>$/g, ''));
-            if (src) found.push({src, alt: ''});
-        }
-    }
-    return found;
+    return {refs, skippedLines};
 }
 
-module.exports = {DEFAULTS, clamp, source, uid, normalize, parse, serialize, ratio, rowFrames, focusFrame, markdown, textImages};
+function markdownLinks(line, workspaceOrigin) {
+    const refs = [];
+    const imagePattern = /!\[([^\]]*)\]\(/g;
+    let match;
+    while ((match = imagePattern.exec(line))) {
+        const start = imagePattern.lastIndex;
+        let target;
+        if (line[start] === '<') {
+            const angleEnd = line.indexOf('>', start + 1);
+            if (angleEnd < 0) continue;
+            const close = /^\s*(?:["'].*?["']\s*)?\)/.exec(line.slice(angleEnd + 1));
+            if (!close) continue;
+            target = line.slice(start + 1, angleEnd);
+            imagePattern.lastIndex = angleEnd + 1 + close[0].length;
+        } else {
+            // Parentheses inside a URL or filename need not be percent-encoded.
+            let depth = 1, end = start;
+            for (; end < line.length; end++) {
+                if (line[end] === '\\') { end++; continue; }
+                if (line[end] === '(') depth++;
+                if (line[end] === ')' && --depth === 0) break;
+            }
+            if (depth) continue;
+            target = line.slice(start, end).replace(/\s+["'].*["']\s*$/, '');
+            imagePattern.lastIndex = end + 1;
+        }
+        const src = source(target, workspaceOrigin);
+        if (src) refs.push({src, alt: match[1]});
+    }
+    return refs;
+}
+
+module.exports = {DEFAULTS, clamp, source, uid, normalize, parse, serialize, ratio, rowFrames, focusFrame, markdown, parseImageLinks};

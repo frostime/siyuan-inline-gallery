@@ -16,6 +16,13 @@ let PNG;try{({PNG}=require('pngjs'));}catch{({PNG}=require(process.env.CODEX_PRI
   assert.ok(await p.locator('.sig-empty').isVisible());assert.ok(await p.locator('.sig-empty').evaluate(e=>e.clientHeight>=180));
   assert.equal(await p.locator('.sig-toolbar').textContent(),'');
   for(const name of ['横排','主图','添加图片','编辑']){const button=p.locator('.sig-toolbar').getByRole('button',{name,exact:true});assert.ok(await button.isVisible());assert.equal(await button.textContent(),'');assert.ok(await button.locator('svg').count());}
+  const toolbar=p.locator('.sig-toolbar');
+  await toolbar.getByRole('button',{name:'添加图片',exact:true}).click();
+  assert.ok(await p.getByRole('button',{name:'上传图片文件',exact:true}).isVisible());
+  assert.ok(await p.getByRole('button',{name:'添加图片链接',exact:true}).isVisible());
+  await toolbar.getByRole('button',{name:'编辑',exact:true}).click();
+  assert.ok(await p.getByRole('button',{name:'完成',exact:true}).isVisible());
+  assert.ok(await p.getByRole('button',{name:'上传图片文件',exact:true}).isHidden());
   assert.deepEqual(await p.locator('.sig-modes button').evaluateAll(bs=>bs.map(b=>b.getAttribute('aria-label'))),['主图','横排']);
   assert.ok(await p.locator('.sig-status').isHidden());assert.equal(await p.getByText('左右滑动浏览',{exact:false}).count(),0);
   // A gallery created by the slash menu stores DEFAULTS, so a default render must open in main-image mode.
@@ -139,13 +146,57 @@ let PNG;try{({PNG}=require('pngjs'));}catch{({PNG}=require(process.env.CODEX_PRI
  });
  await run('file picker and drop accept modern succFiles; ordinary editor paste is untouched',async p=>{
   await p.evaluate(()=>modernUpload=true);const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1200"><rect width="800" height="1200" fill="#ddd"/></svg>');
-  await p.locator('input[type=file]').setInputFiles({name:'portrait.svg',mimeType:'image/svg+xml',buffer:svg});await p.waitForFunction(()=>model.images.length===1);await finish(p);
+  await p.locator('.sig-toolbar').getByRole('button',{name:'添加图片',exact:true}).click();
+  const chooser=p.waitForEvent('filechooser');await p.getByRole('button',{name:'上传图片文件',exact:true}).click();
+  await (await chooser).setFiles({name:'portrait.svg',mimeType:'image/svg+xml',buffer:svg});await p.waitForFunction(()=>model.images.length===1);await finish(p);
   await p.evaluate(async()=>{const data=new DataTransfer();data.items.add(await makeFile('drop.png'));const event=new Event('drop',{bubbles:true,cancelable:true});Object.defineProperty(event,'dataTransfer',{value:data});galleryQuery('.sig-gallery').dispatchEvent(event);});await p.waitForFunction(()=>model.images.length===2);await finish(p);
   assert.equal(await p.evaluate(()=>{const outside=document.createElement('p');document.querySelector('#host').append(outside);const e=new ClipboardEvent('paste',{bubbles:true,cancelable:true});outside.dispatchEvent(e);return e.defaultPrevented;}),false);
  });
  await run('copied local assets are reused instead of uploading the accompanying clipboard bitmap',async p=>{
   await p.evaluate(async()=>{const dt=new DataTransfer();dt.items.add(await makeFile());dt.setData('text/html','<img src="'+location.origin+'/assets/copied.png?box=example" alt="Existing image">');galleryQuery('.sig-gallery').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));});
   await p.waitForFunction(()=>model.images.length===1);assert.equal(await p.evaluate(()=>model.images[0].src),'assets/copied.png?box=example');assert.equal(await p.evaluate(()=>calls.filter(x=>x.url==='/api/asset/upload').length),0);
+ });
+ await run('mixed image links are recognized before confirmation and only remote images are uploaded',async p=>{
+  const remote='https://cdn.example.com/remote.svg';
+  let downloadCount=0;
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"/>';
+  await p.route(remote,route=>{downloadCount++;return route.fulfill({headers:{'content-type':'image/svg+xml','access-control-allow-origin':'*'},body:svg});});
+  await p.locator('.sig-empty').getByRole('button',{name:'添加图片',exact:true}).click();
+  await p.getByRole('button',{name:'添加图片链接',exact:true}).click();
+  const draft=`![已有说明](assets/sample-0.svg)\n${remote}\n${url}/assets/sample-1.svg\n这行不是链接`;
+  const textbox=p.getByRole('textbox',{name:'图片链接',exact:true});
+  await textbox.fill(draft);
+  const confirm=p.getByRole('button',{name:'确认添加 3 张',exact:true});
+  assert.ok(await confirm.isHidden());
+  await p.getByRole('button',{name:'识别链接',exact:true}).click();
+  assert.ok(await p.getByText('2 张思源已有图片：直接引用').isVisible());
+  assert.ok(await p.getByText('1 张网络图片：下载到工作空间').isVisible());
+  assert.ok(await p.getByText(/第 4 行未识别/).isVisible());
+  assert.deepEqual(await p.evaluate(()=>({writes:commits,uploads:calls.filter(x=>x.url==='/api/asset/upload').length})),{writes:0,uploads:0});
+  assert.equal(downloadCount,0);
+  await p.getByRole('button',{name:'返回修改',exact:true}).click();
+  assert.equal(await textbox.inputValue(),draft);
+  await p.getByRole('button',{name:'识别链接',exact:true}).click();
+  await confirm.click();
+  await p.waitForFunction(()=>model.images.length===3);await finish(p);
+  const result=await p.evaluate(()=>({sources:model.images.map(x=>x.src),alt:model.images[0].alt,uploads:calls.filter(x=>x.url==='/api/asset/upload').length}));
+  assert.equal(result.uploads,1);assert.equal(downloadCount,1);assert.equal(result.alt,'已有说明');
+  assert.equal(result.sources[0],'assets/sample-0.svg');assert.match(result.sources[1],/^assets\/upload-/);assert.equal(result.sources[2],'assets/sample-1.svg');
+  await p.unroute(remote);
+ });
+ await run('the edit panel can still keep a remote link without uploading',async p=>{
+  const remote='https://cdn.example.com/external.svg';
+  await p.route(remote,route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"/>'}));
+  await p.getByRole('button',{name:'编辑',exact:true}).click();
+  await p.getByRole('button',{name:'保留外链',exact:true}).click();
+  await p.getByRole('textbox',{name:'图片链接',exact:true}).fill(remote);
+  await p.getByRole('button',{name:'识别链接',exact:true}).click();
+  assert.ok(await p.getByText('1 张网络图片：保留外链').isVisible());
+  await p.getByRole('button',{name:'确认添加 1 张',exact:true}).click();
+  await p.waitForFunction(()=>model.images.length===1);await finish(p);
+  assert.equal(await p.evaluate(()=>model.images[0].src),remote);
+  assert.ok(await p.evaluate(()=>!calls.some(x=>x.url==='/api/asset/upload')));
+  await p.unroute(remote);
  });
  await run('Base64 clipboard images are localized and not embedded in block JSON',async p=>{
   await p.evaluate(async()=>{const file=await makeFile(),reader=new FileReader(),data=await new Promise(r=>{reader.onload=()=>r(reader.result);reader.readAsDataURL(file);});const dt=new DataTransfer();dt.setData('text/html','<img src="'+data+'">');galleryQuery('.sig-gallery').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}));});await p.waitForFunction(()=>model.images.length===1);assert.ok(await p.evaluate(()=>model.images[0].src.startsWith('assets/')&&!raw.includes('base64')));

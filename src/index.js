@@ -291,20 +291,14 @@ function clipboardInput(data, doc) {
     if (html) {
         const parsed = new doc.defaultView.DOMParser().parseFromString(html, 'text/html');
         for (const img of parsed.querySelectorAll('img')) {
-            let src = img.getAttribute('data-src') || img.getAttribute('src') || '';
-            // Same-origin /assets/... URLs reduce to plain workspace paths.
-            try {
-                const url = new URL(src, doc.location.href);
-                if (url.origin === doc.location.origin && url.pathname.startsWith('/assets/')) {
-                    src = url.pathname.slice(1) + url.search + url.hash;
-                }
-            } catch { /* malformed src: keep as-is and let source() reject it */ }
+            const value = img.getAttribute('data-src') || img.getAttribute('src') || '';
+            const src = C.source(value, doc.location.origin);
             // Data URLs are converted to File objects by the importer, never persisted.
-            if (C.source(src) || /^data:image\//i.test(src)) refs.push({src, alt: img.getAttribute('alt') || ''});
+            if (src || /^data:image\//i.test(value)) refs.push({src: src || value, alt: img.getAttribute('alt') || ''});
         }
     }
     const text = data.getData('text/plain') || data.getData('text/uri-list') || '';
-    if (!refs.length) refs.push(...C.textImages(text));
+    if (!refs.length) refs.push(...C.parseImageLinks(text, doc.location.origin).refs);
     // Copying a SiYuan image often includes both a local link and a bitmap.
     if (refs.some(x => C.source(x.src)?.startsWith('assets/'))) return {files: [], refs};
     if (files.length) return {files, refs: []};

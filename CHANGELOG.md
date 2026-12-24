@@ -6,6 +6,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+### Changed
+
+- 画廊的「+」菜单分为「上传图片文件」和「添加图片链接」，铅笔仍单独打开图片管理。
+- 添加链接时先显示引用已有图片和下载网络图片的数量，确认后才导入。「返回修改」会保留原输入。
+
+### Fixed
+
+- 图片 Markdown、网络链接和思源资源路径混合粘贴时，裸链接与路径不再被漏掉。
+
 ## [0.3.0] - 2026-11-21
 
 ### Added
@@ -46,3 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 上传批次保留恢复记录，写入被拒或原编辑器关闭后可重试插入。
 - 为每个本地路径维护 `custom-data-assets-gallery-*` 块属性，避免资源被误判为未引用。
 - 只读与发布模式下的本地浏览。
+
+[Unreleased]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/frostime/siyuan-inline-gallery/releases/tag/v0.2.0
