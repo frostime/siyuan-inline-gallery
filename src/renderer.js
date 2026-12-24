@@ -30,7 +30,6 @@ function icon(doc, name) {
 const isImageFile = file => /^image\//i.test(file.type) ||
     /\.(png|jpe?g|gif|webp|avif|bmp|svg|tiff?|heic|heif)$/i.test(file.name);
 
-const fileName = src => src.split(/[?#]/)[0].split('/').pop() || src;
 // Chromium accepts only image/png on the clipboard write path, so other formats
 // are re-encoded. Decoding via a blob URL keeps the canvas same-origin (no
 // tainting) and also covers SVG sources.
@@ -62,13 +61,6 @@ const copyFailure = (win, error) => {
     if (error instanceof win.DOMException) return '剪贴板写入被拒绝；请确认窗口在前台，并允许剪贴板权限。';
     return message(error);
 };
-// Import prefers Markdown image syntax and ignores other lines. The preview
-// counts those instead of letting them disappear without a trace.
-function unparsedLineCount(text, refs) {
-    const candidates = text.split(/\r?\n/).map(line => line.trim())
-        .filter(line => /(?:assets\/|https?:\/\/|!\[)/.test(line));
-    return candidates.filter(line => !refs.some(ref => line.includes(ref.src))).length;
-}
 
 module.exports = function renderGallery(plugin, {element, content, setContent}) {
     const doc = element.ownerDocument, win = doc.defaultView;
@@ -218,7 +210,51 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     working.append(icon(doc, 'spinner'));
     toolbar.append(working);
     const recovery = button('恢复待插入图片', 'recover', () => recover().catch(warn));
-    const add = button('添加图片', 'add', () => picker.click());
+
+    const addOptions = el(doc, 'div', 'sig-add-options');
+    addOptions.hidden = true;
+    addOptions.setAttribute('role', 'group');
+    addOptions.setAttribute('aria-label', '添加方式');
+    let addMenuTrigger = null, emptyAdd = null;
+    const uploadFiles = button('上传图片文件', 'folder', () => {
+        closeAddMenu({restoreFocus: true});
+        picker.click();
+    }, addOptions, {text: true});
+    button('添加图片链接', 'link', () => {
+        const trigger = addMenuTrigger;
+        closeAddMenu();
+        openLinkPanel('download', trigger);
+    }, addOptions, {text: true});
+
+    // One menu serves both the toolbar and the empty-gallery shortcut.
+    function addTrigger(parent, scope = signal) {
+        const group = el(doc, 'div', 'sig-add-group');
+        parent.append(group);
+        const trigger = button('添加图片', 'add', () => {
+            if (addMenuTrigger === trigger) { closeAddMenu(); return; }
+            closeAddMenu();
+            addMenuTrigger = trigger;
+            group.append(addOptions);
+            addOptions.hidden = false;
+            trigger.setAttribute('aria-expanded', 'true');
+            uploadFiles.focus({preventScroll: true});
+        }, group, {signal: scope});
+        trigger.setAttribute('aria-expanded', 'false');
+        return trigger;
+    }
+    function closeAddMenu({restoreFocus = false} = {}) {
+        if (!addMenuTrigger) return;
+        const trigger = addMenuTrigger;
+        addMenuTrigger = null;
+        addOptions.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) trigger.focus({preventScroll: true});
+    }
+    doc.addEventListener('pointerdown', event => {
+        if (addMenuTrigger && !event.composedPath().includes(addMenuTrigger.parentElement)) closeAddMenu();
+    }, {signal, capture: true});
+
+    const add = addTrigger(toolbar);
     mutable.push(add);
     const edit = button('编辑', 'edit', () => setEditing(!state.editing));
     mutable.push(edit);
@@ -249,7 +285,10 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         root.setAttribute('aria-busy', String(active));
         working.hidden = !active;
         for (const control of mutable) control.disabled = active || !writable() || control.dataset.edge === 'true';
-        add.hidden = !writable();
+        add.parentElement.hidden = !writable();
+        if (emptyAdd) emptyAdd.disabled = add.disabled;
+        if (add.disabled) closeAddMenu();
+        syncLinkPanel();
         syncEditMode();
         recovery.hidden = !writable() || !Object.values(plugin.pending).some(v => v.blockId === id);
         recovery.disabled = active || !writable();
@@ -305,6 +344,8 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         edit.hidden = !writable() || editing;
     }
     function setEditing(value) {
+        closeAddMenu();
+        closeLinkPanel();
         state.editing = value;
         syncEditMode();
         schedule();
@@ -379,56 +420,109 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         list.append(item);
     });
 
-    // Import keeps one role: it reads text and shows what it parsed. Export
-    // gets its own read-only output block instead of reusing this field.
-    const addSection = el(doc, 'section', 'sig-edit-section');
-    addSection.append(el(doc, 'h3', '', '添加图片'));
+    const externalActions = el(doc, 'div', 'sig-actions');
+    const keepExternal = button('保留外链', 'link', () => openLinkPanel('keep', keepExternal), externalActions, {text: true, signal: panelSignal});
+    mutable.push(keepExternal);
+    listSection.append(externalActions);
+
+    // ── Link import: recognize first, make changes only after confirmation ───
+    const linkPanel = el(doc, 'section', 'sig-link-panel');
+    const linkHead = el(doc, 'div', 'sig-link-head');
+    const linkTitle = el(doc, 'h3');
+    linkHead.append(linkTitle, el(doc, 'span', 'sig-spacer'));
+    button('关闭链接面板', 'close', () => closeLinkPanel({restoreFocus: true}), linkHead);
     const links = el(doc, 'textarea', 'sig-links');
-    links.rows = 1;
-    links.placeholder = '粘贴图片地址或 ![](…) Markdown';
-    links.setAttribute('aria-label', '图片地址或 Markdown');
-    addSection.append(links);
-    const parseBox = el(doc, 'div', 'sig-parse');
-    const parseNote = el(doc, 'p', 'sig-parse-note');
-    addSection.append(parseBox, parseNote);
-    // A one-line field that still accepts a multi-line paste: the input would
-    // swallow the newlines.
-    const growLinks = () => {
-        links.style.height = 'auto';
-        links.style.height = Math.min(120, links.scrollHeight + 2) + 'px';
-    };
-    const previewLinks = () => {
-        growLinks();
-        const text = links.value.trim();
-        const refs = text ? C.textImages(text) : [];
-        parseBox.replaceChildren(...refs.slice(0, 12).map(ref => {
-            const chip = el(doc, 'span', 'sig-chip');
-            chip.append(el(doc, 'span', '', fileName(ref.src)));
-            if (/^https?:/i.test(ref.src)) chip.append(el(doc, 'em', '', '网络'));
-            return chip;
-        }));
-        parseNote.hidden = !text;
-        if (!text) return refs;
-        const dropped = unparsedLineCount(text, refs);
-        parseNote.textContent = refs.length
-            ? `将导入 ${refs.length} 项` + (dropped ? `，另有 ${dropped} 行未被识别` : '')
-            : '未识别到图片地址';
-        return refs;
-    };
-    links.addEventListener('input', previewLinks, {signal: panelSignal});
-    mutable.push(links);
-    const importLinks = keep => {
-        const refs = C.textImages(links.value);
-        if (!refs.length) { warn(new Error('未找到有效图片路径。')); return; }
+    links.value = state.linkDraft || '';
+    links.spellcheck = false;
+    links.setAttribute('aria-label', '图片链接');
+    links.placeholder = '粘贴网络图片链接，或思源已有图片的路径（assets/...）';
+    const linkHelp = el(doc, 'p', 'sig-link-note', '可一次粘贴多条，也支持图片 Markdown。');
+    const linkSummary = el(doc, 'div', 'sig-link-summary');
+    linkSummary.setAttribute('aria-live', 'polite');
+    const linkTotal = el(doc, 'h4');
+    const linkCounts = el(doc, 'ul');
+    linkSummary.append(linkTotal, linkCounts);
+    const linkWarning = el(doc, 'p', 'sig-link-warning');
+    linkWarning.setAttribute('role', 'status');
+    const linkActions = el(doc, 'div', 'sig-actions sig-link-actions');
+    linkPanel.append(linkHead, links, linkHelp, linkSummary, linkWarning, linkActions);
+
+    let recognizedLinks = null, linkReturnFocus = add;
+    const recognize = button('识别链接', null, () => {
+        recognizedLinks = C.parseImageLinks(links.value, doc.location.origin);
+        syncLinkPanel();
+        (recognizedLinks.refs.length ? confirmLinks : links).focus({preventScroll: true});
+    }, linkActions, {text: true});
+    const reviseLinks = button('返回修改', null, () => {
+        recognizedLinks = null;
+        syncLinkPanel();
+        links.focus({preventScroll: true});
+    }, linkActions, {text: true});
+    const confirmLinks = button('确认添加', null, () => {
+        const refs = recognizedLinks.refs;
+        const keep = state.linkMode === 'keep';
+        links.value = state.linkDraft = '';
+        closeLinkPanel();
+        root.focus({preventScroll: true});
         plugin.importImages(id, {files: [], refs}, keep);
-    };
-    const linkActions = el(doc, 'div', 'sig-actions');
-    mutable.push(
-        button('下载到 assets', 'download', () => importLinks(false), linkActions, {text: true, signal: panelSignal}),
-        button('保留外链', 'link', () => importLinks(true), linkActions, {text: true, signal: panelSignal}),
-    );
-    addSection.append(linkActions);
-    imagesView.append(addSection);
+    }, linkActions, {text: true});
+    recognize.classList.add('sig-primary');
+    confirmLinks.classList.add('sig-primary');
+    links.addEventListener('input', () => {
+        state.linkDraft = links.value;
+        recognizedLinks = null;
+        syncLinkPanel();
+    }, {signal});
+
+    function openLinkPanel(mode, returnFocus) {
+        state.linkMode = mode;
+        recognizedLinks = null;
+        linkReturnFocus = returnFocus;
+        syncLinkPanel();
+        links.focus({preventScroll: true});
+    }
+    function closeLinkPanel({restoreFocus = false} = {}) {
+        state.linkMode = null;
+        recognizedLinks = null;
+        syncLinkPanel();
+        if (restoreFocus) (linkReturnFocus.isConnected ? linkReturnFocus : add).focus({preventScroll: true});
+    }
+    function syncLinkPanel() {
+        linkPanel.hidden = !state.linkMode || !writable();
+        if (linkPanel.hidden) return;
+
+        const active = plugin.jobs.has(id) || saving;
+        const refs = recognizedLinks?.refs || [];
+        const reviewing = refs.length > 0;
+        const keep = state.linkMode === 'keep';
+        linkTitle.textContent = keep ? '保留外链' : '添加图片链接';
+        links.rows = Math.min(4, Math.max(2, links.value.split('\n').length));
+        links.readOnly = reviewing;
+        links.disabled = active;
+        linkHelp.hidden = reviewing;
+        linkSummary.hidden = reviseLinks.hidden = confirmLinks.hidden = !reviewing;
+        recognize.hidden = reviewing;
+        recognize.disabled = active || !links.value.trim();
+        reviseLinks.disabled = confirmLinks.disabled = active;
+        if (reviewing) {
+            const localCount = refs.filter(ref => ref.src.startsWith('assets/')).length;
+            const remoteCount = refs.length - localCount;
+            linkTotal.textContent = `将添加 ${refs.length} 张图片`;
+            linkCounts.replaceChildren();
+            if (localCount) linkCounts.append(el(doc, 'li', '', `${localCount} 张思源已有图片：直接引用`));
+            if (remoteCount) {
+                const action = keep ? '保留外链' : '下载到工作空间';
+                linkCounts.append(el(doc, 'li', '', `${remoteCount} 张网络图片：${action}`));
+            }
+            const label = `确认添加 ${refs.length} 张`;
+            confirmLinks.textContent = confirmLinks.title = label;
+            confirmLinks.setAttribute('aria-label', label);
+        }
+        const skipped = recognizedLinks?.skippedLines || [];
+        linkWarning.hidden = !skipped.length;
+        linkWarning.textContent = skipped.length
+            ? `第 ${skipped.join('、')} 行未识别${reviewing ? '，不会添加' : '，请检查链接'}。` : '';
+    }
 
     const exportSection = el(doc, 'section', 'sig-edit-section');
     exportSection.append(el(doc, 'h3', '', '导出'));
@@ -490,6 +584,8 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     };
 
     function renderStage() {
+        if (emptyAdd && addMenuTrigger === emptyAdd) closeAddMenu();
+        emptyAdd = null;
         stageEvents.abort();
         stageEvents = new AbortController();
         const scope = stageEvents.signal;
@@ -499,8 +595,8 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         stage.style.setProperty('--sig-gap', model.gap + 'px');
         if (!model.images.length) {
             const empty = el(doc, 'div', 'sig-empty');
-            const plus = button('添加图片', 'add', () => picker.click(), empty, {signal: scope});
-            plus.disabled = !writable() || plugin.jobs.has(id);
+            emptyAdd = addTrigger(empty, scope);
+            emptyAdd.disabled = add.disabled;
             stage.append(empty);
         } else if (displayMode === 'row') {
             model.images.forEach((image, index) => stage.append(photo(image, index, scope, '')));
@@ -735,12 +831,19 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         if (displayMode === 'row' && !restoreRow) { state.scroll = stage.scrollLeft; sync(); }
     }, {signal, passive: true});
     root.addEventListener('keydown', event => {
-        if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.target.closest('input,textarea,select,dialog,.sig-panel,.sig-modes')) return;
+        if (event.key === 'Escape' && (addMenuTrigger || event.target.closest('.sig-link-panel'))) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (addMenuTrigger) closeAddMenu({restoreFocus: true});
+            else closeLinkPanel({restoreFocus: true});
+            return;
+        }
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.target.closest('input,textarea,select,dialog,.sig-panel,.sig-modes,.sig-add-group,.sig-link-panel')) return;
         event.preventDefault();
         move(event.key === 'ArrowRight' ? 1 : -1);
     }, {signal});
 
-    root.append(toolbar, picker, panel, stage, status);
+    root.append(toolbar, picker, linkPanel, panel, stage, status);
     shadow.append(root);
     renderStage(); busy();
 

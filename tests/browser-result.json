@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "tests": 27,
-  "bundleSha256": "92d76049f982c5f45bd8b28041bc45467cf2c1ca85b42d11753d3e5b0c0dffd8",
+  "tests": 29,
+  "bundleSha256": "a90c0ee3dee96d63daeb83157e3e329cd059194a037e6367d18278c8b49e6b24",
   "cases": [
     "empty gallery and icon-only accessible toolbar",
     "host SVG/image/button theme rules cannot penetrate the gallery ShadowRoot",
@@ -16,6 +16,8 @@
     "batch paste accepts duplicate filenames with legacy succMap and native asset protection",
     "file picker and drop accept modern succFiles; ordinary editor paste is untouched",
     "copied local assets are reused instead of uploading the accompanying clipboard bitmap",
+    "mixed image links are recognized before confirmation and only remote images are uploaded",
+    "the edit panel can still keep a remote link without uploading",
     "Base64 clipboard images are localized and not embedded in block JSON",
     "partial upload failure preserves successes and reports the error",
     "mode changes while uploading merge the latest saved layout and keep imported images",

@@ -34,9 +34,15 @@ test('path validator rejects traversal, executable schemes, credentials and file
  assert.equal(C.source('./assets/a b.png?box=123'),'assets/a b.png?box=123');assert.equal(C.source('/assets/a,b.png'),'assets/a,b.png');assert.equal(C.source('https://example.com/a.png'),'https://example.com/a.png');
 });
 test('Markdown import/export accepts spaces, parentheses and titles',()=>{
- assert.deepEqual(C.textImages('![a](assets/a(b).png)\n![b](<assets/c d.png>)\n![c](assets/e.png "title")').map(x=>x.src),['assets/a(b).png','assets/c d.png','assets/e.png']);
- assert.equal(C.textImages('assets/a.png\nhttps://example.com/b.png').length,2);
- const imgs=[{...image(1,1),src:'assets/a b.png',alt:'[caption]\ntext'}];assert.equal(C.textImages(C.markdown(imgs))[0].src,'assets/a b.png');
+ assert.deepEqual(C.parseImageLinks('![a](assets/a(b).png)\n![b](<assets/c d.png>)\n![c](assets/e.png "title")').refs.map(x=>x.src),['assets/a(b).png','assets/c d.png','assets/e.png']);
+ const imgs=[{...image(1,1),src:'assets/a b.png',alt:'[caption]\ntext'}];assert.equal(C.parseImageLinks(C.markdown(imgs)).refs[0].src,'assets/a b.png');
+});
+test('link recognition keeps mixed inputs in order and reports rejected lines',()=>{
+ const input='![截图](assets/a(1).png)\nhttps://cdn.example.com/b.png\nhttps://siyuan.example/assets/c%20d.png\n\nnot an image link';
+ assert.deepEqual(C.parseImageLinks(input,'https://siyuan.example'),{
+  refs:[{src:'assets/a(1).png',alt:'截图'},{src:'https://cdn.example.com/b.png',alt:''},{src:'assets/c%20d.png',alt:''}],
+  skippedLines:[5],
+ });
 });
 test('duplicated IDs are repaired without discarding repeated images',()=>{
  const m=C.normalize({...C.DEFAULTS,images:[image(1,1),image(2,2)]});assert.equal(m.images.length,2);assert.notEqual(m.images[0].id,m.images[1].id);
