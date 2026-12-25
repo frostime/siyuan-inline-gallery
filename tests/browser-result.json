@@ -1,7 +1,7 @@
 {
   "status": "passed",
-  "tests": 29,
-  "bundleSha256": "a90c0ee3dee96d63daeb83157e3e329cd059194a037e6367d18278c8b49e6b24",
+  "tests": 39,
+  "bundleSha256": "24faab208e7d7a7dfe05807a45f45705082648282c741547922001c52c4bb5d1",
   "cases": [
     "empty gallery and icon-only accessible toolbar",
     "host SVG/image/button theme rules cannot penetrate the gallery ShadowRoot",
@@ -17,7 +17,7 @@
     "file picker and drop accept modern succFiles; ordinary editor paste is untouched",
     "copied local assets are reused instead of uploading the accompanying clipboard bitmap",
     "mixed image links are recognized before confirmation and only remote images are uploaded",
-    "the edit panel can still keep a remote link without uploading",
+    "the link confirmation panel can keep a remote link without uploading",
     "Base64 clipboard images are localized and not embedded in block JSON",
     "partial upload failure preserves successes and reports the error",
     "mode changes while uploading merge the latest saved layout and keep imported images",
@@ -31,7 +31,17 @@
     "edit mode replaces the gallery, remembers its tab and returns to browsing on finish",
     "remote streams are bounded and invalid remote formats are rejected",
     "disable aborts pending imports, removes observers/listeners and makes no late writes",
-    "dark theme, narrow controls and reduced motion keep layout and navigation usable"
+    "dark theme, narrow controls and reduced motion keep layout and navigation usable",
+    "native defaults survive reload and seed new galleries without changing existing blocks",
+    "mixed import shows progress and retries only failed files and remote downloads",
+    "replacement retry and pending recovery preserve the target id, order and latest caption",
+    "a stale replacement cannot overwrite a newer photo or block unrelated recovery",
+    "staging errors never make a successful upload eligible for reupload",
+    "wheel keeps the image point under the cursor; dragging pans and navigation resets fit",
+    "closing preview brings the last viewed image into the row without saving",
+    "grid reflows without cropping, and a live size preview does not save until release",
+    "drag, sort and undo keep the selected image and never upload or delete assets",
+    "single-image actions target the chosen grid cell and hide writes in read-only mode"
   ],
   "environment": "Headless Chromium with exact shipped bundle, mock SiYuan SDK/kernel; not a real SiYuan installation."
 }

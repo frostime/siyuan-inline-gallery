@@ -4,7 +4,7 @@ import re
 import json
 root=Path(__file__).resolve().parents[1]
 (root/'src/styles.js').write_text("/* Generated from gallery.css by scripts/build.py. */\n'use strict';\nmodule.exports="+json.dumps((root/'src/gallery.css').read_text(),ensure_ascii=False)+';\n')
-names=['core','icons','styles','renderer']
+names=['core','icons','styles','settings','lightbox','editor','renderer']
 def transform(code):
     def local(match):
         name=match[1]

@@ -23,11 +23,14 @@ test('row frame sizes are independent of image count and two sample images overf
  }
  assert.ok(C.rowFrames(samples,1024)[0].height>450);assert.deepEqual(C.rowFrames(samples,0),[]);
 });
-test('extreme image ratios get finite frames and focus view stays within its width',()=>{
+test('extreme image ratios get finite row frames within the available width',()=>{
  for(const img of [image(100000,1),image(1,100000),image(0,0)])for(const width of [160,320,1024]){
   const frame=C.rowFrames([img],width)[0];assert.ok(frame.width<=width*.88+.001);assert.ok(frame.height>=80);
-  const focus=C.focusFrame(img,width);assert.equal(focus.width,width);assert.ok(focus.height>=80&&focus.height<=640);
  }
+});
+test('main frame responds to size even in narrow documents and caps default height',()=>{
+ assert.ok(C.focusHeight(720,1.2)>C.focusHeight(720));
+ assert.ok(C.focusHeight(160)>=80 && C.focusHeight(1600)<=640);
 });
 test('path validator rejects traversal, executable schemes, credentials and file URLs',()=>{
  for(const value of ['javascript:alert(1)','file:///tmp/a.png','data:image/png;base64,AA','assets/../secret','assets/%2e%2e/x','assets/%2e%2e%2fx','assets/\\x','https://user:pw@example.com/a'])assert.equal(C.source(value),'',value);

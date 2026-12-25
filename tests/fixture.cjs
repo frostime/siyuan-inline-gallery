@@ -28,8 +28,13 @@ window.fetch=async function(url,options={}){
  return new Response(JSON.stringify({code:0,msg:'',data}),{headers:{'Content-Type':'application/json'}});
 };
 class Plugin{constructor(){this.name='siyuan-inline-gallery';this.customBlockRenders={};this.data={};}async loadData(k){return store[k];}async saveData(k,v){store[k]=structuredClone(v);}addBreadcrumbButton(v){window.insertButton=v;}addCommand(v){window.command=v;}}
+class Setting{
+ constructor(options){this.items=[];this.confirmCallback=options.confirmCallback;}
+ addItem(item){this.items.push(item);}
+ open(){return this.items.map(item=>item.createActionElement());}
+}
 window.C=(()=>{const module={exports:{}};new Function('module',${JSON.stringify(core)})(module);return module.exports;})();
-const Gallery=(()=>{const module={exports:{}};new Function('module','require',${JSON.stringify(entry)})(module,name=>{if(name==='siyuan')return{Plugin,showMessage:(...args)=>messages.push(args)};throw new Error('Unexpected external module '+name);});return module.exports;})();
+const Gallery=(()=>{const module={exports:{}};new Function('module','require',${JSON.stringify(entry)})(module,name=>{if(name==='siyuan')return{Plugin,Setting,showMessage:(...args)=>messages.push(args)};throw new Error('Unexpected external module '+name);});return module.exports;})();
 window.galleryQuery=selector=>document.querySelector('#mount > .sig-gallery-host')?.shadowRoot.querySelector(selector);
 window.plugin=new Gallery();window.cleanup=null;window.model={...C.DEFAULTS,images:[]};window.raw='';
 window.render=(next=model)=>{

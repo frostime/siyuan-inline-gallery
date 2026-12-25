@@ -50,7 +50,8 @@ function normalize(input) {
             width: clamp(item.width, 0, 100000, 0), height: clamp(item.height, 0, 100000, 0)};
     });
     // Version 1 had no main-image view, so every v1 layout migrates to row.
-    const layout = input.version === 1 || input.layout === 'row' ? 'row' : DEFAULTS.layout;
+    const layout = input.version === 1 ? 'row' :
+        ['focus', 'row', 'grid'].includes(input.layout) ? input.layout : DEFAULTS.layout;
     // Old fixed heights are deliberately not carried into the new responsive UI.
     return {...DEFAULTS, layout,
         size: input.version === 2 ? clamp(input.size, .6, 1.5, 1) : 1,
@@ -77,8 +78,10 @@ function rowFrames(images, width, size = 1) {
     });
 }
 
-function focusFrame(image, width, size = 1) {
-    return {width, height: Math.max(80, Math.min(640 * clamp(size, .6, 1.5, 1), width / ratio(image)))};
+// Keep the strip stationary across image changes. object-fit:contain handles letterboxing.
+function focusHeight(width, size = 1) {
+    const base = Math.min(640, width * .625);
+    return Math.max(80, base * clamp(size, .6, 1.5, 1));
 }
 
 function markdown(images) {
@@ -137,4 +140,4 @@ function markdownLinks(line, workspaceOrigin) {
     return refs;
 }
 
-module.exports = {DEFAULTS, clamp, source, uid, normalize, parse, serialize, ratio, rowFrames, focusFrame, markdown, parseImageLinks};
+module.exports = {DEFAULTS, clamp, source, uid, normalize, parse, serialize, ratio, rowFrames, focusHeight, markdown, parseImageLinks};

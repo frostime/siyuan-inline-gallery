@@ -21,8 +21,8 @@
     "zh-CN": "文档图片画廊"
   },
   "description": {
-    "default": "A custom block gallery with large scrollable rows, an equal main-image mode and native asset handling.",
-    "zh-CN": "文档内大图横向滚动与主图模式，居中缩略图、纯图标工具栏及 assets 自动处理。"
+    "default": "An inline gallery with main-image, row and grid views, drag sorting and native asset handling.",
+    "zh-CN": "文档内图片画廊，支持主图、横排、网格三种视图，拖拽排序和自动管理资源引用。"
   },
   "readme": {
     "default": "README.md",

@@ -6,6 +6,7 @@
 const {Plugin, showMessage} = require('siyuan');
 const C = require('./core.js');
 const renderGallery = require('./renderer.js');
+const setupSettings = require('./settings.js');
 
 const TYPE = 'gallery';
 // Uploadable image formats; EXT covers files whose MIME type the OS did not report.
@@ -21,16 +22,19 @@ module.exports = class InlineGallery extends Plugin {
     async onload() {
         this.stopped = false;
         this.views = new Map(); this.jobs = new Map(); this.ui = new Map(); this.pending = {};
+        this.failures = new Map();
         this.network = new AbortController();
         this.saveChain = Promise.resolve();
         await this.restorePending();
+        if (this.stopped) return;
+        await setupSettings(this);
         if (this.stopped) return;
         this.customBlockRenders[TYPE] = {render: options => this.renderGallery(options)};
         if (isReadonly()) return;
         const insert = protyle => {
             if (!protyle || protyle.disabled || protyle.protyle?.disabled || isReadonly()) return;
             const info = `${encodeURIComponent(this.name)}/${TYPE}`;
-            const markdown = `;;;${info}\n${C.serialize(C.DEFAULTS)}\n;;;\n\n`;
+            const markdown = `;;;${info}\n${C.serialize({...C.DEFAULTS, ...this.defaults})}\n;;;\n\n`;
             // Same insertion path as plugin-sample's custom block example.
             const lute = protyle.protyle?.lute;
             if (!lute || !protyle.insert) { notify('请在可编辑的文档中插入画廊。'); return; }
@@ -56,7 +60,13 @@ module.exports = class InlineGallery extends Plugin {
                 // batch.blockId must look like a SiYuan node id (yyyymmddhhmmss-xxxxxxx).
                 if (!batch || !/^\d{14}-[a-z0-9]{7}$/.test(batch.blockId)) continue;
                 try {
-                    this.pending[key] = {blockId: batch.blockId, images: C.normalize({...C.DEFAULTS, images: batch.images}).images};
+                    const images = C.normalize({...C.DEFAULTS, images: batch.images}).images;
+                    const restored = {blockId: batch.blockId, images};
+                    if (batch.replace !== undefined) {
+                        if (!validReplacement(batch.replace, images.length)) continue;
+                        restored.replace = batch.replace;
+                    }
+                    this.pending[key] = restored;
                 } catch { /* ignore invalid recovery entries */ }
             }
         } catch { /* first use: no pending.json yet */ }
@@ -172,15 +182,35 @@ module.exports = class InlineGallery extends Plugin {
         } finally { clearTimeout(timer); this.network.signal.removeEventListener('abort', abort); }
     }
 
-    async importImages(id, input, keepRemote = false) {
+    retryFailed(id) {
+        const failed = this.failures.get(id);
+        if (!failed) return;
+        const {keepRemote, replace} = failed[0];
+        const files = failed.filter(item => item.file).map(item => item.file);
+        const refs = failed.filter(item => item.ref).map(item => item.ref);
+        return this.importImages(id, {files, refs, replace}, keepRemote);
+    }
+
+    async importImages(id, input, keepRemote = this.defaults.keepRemote) {
         if (this.jobs.has(id) || this.stopped || isReadonly()) return;
-        this.jobs.set(id, true);
+        const {files, refs, replace} = input;
+        if (replace !== undefined && (refs.length || !validReplacement(replace, files.length))) {
+            notify('替换图片时请选择一个图片文件。', 7000, 'error');
+            return;
+        }
+        const tasks = [...files.map(file => ({file})), ...refs.map(ref => ({ref}))];
+        if (!tasks.length) return;
+        const job = {done: 0, total: tasks.length};
+        this.failures.delete(id);
+        this.jobs.set(id, job);
         this.refreshBusy(id);
         const batchId = C.uid();
         const images = [];
+        const batch = {blockId: id, images};
+        if (replace) batch.replace = replace;
         const failures = [];
+        const warnings = [];
         try {
-            const tasks = [...input.files.map(file => ({file})), ...input.refs.map(ref => ({ref}))];
             for (let index = 0; index < tasks.length && !this.stopped; index++) {
                 const task = tasks[index];
                 let image;
@@ -193,18 +223,28 @@ module.exports = class InlineGallery extends Plugin {
                             ? {id: C.uid(), src, alt: task.ref.alt || '', width: 0, height: 0}
                             : await this.remote(task.ref, index);
                     }
-                    if (this.stopped) break;
-                    // Save recovery information before attempting editor commit.
-                    images.push(image);
-                    this.pending[batchId] = {blockId: id, images: [...images]};
-                    await this.persistPending();
-                    await this.protect(id, [image]);
                 } catch (error) {
-                    failures.push(errorText(error));
-                    if (this.stopped) break;
+                    const label = task.file?.name || task.ref?.alt ||
+                        (task.ref?.src.startsWith('data:') ? '粘贴图片' : task.ref?.src) || `图片 ${index + 1}`;
+                    failures.push({...task, keepRemote, replace, label, error: errorText(error)});
                 }
+                if (this.stopped) break;
+                if (image) {
+                    // Once staged, only recovery should retry this image, never upload again.
+                    images.push(image);
+                    this.pending[batchId] = batch;
+                    try {
+                        await this.persistPending();
+                        await this.protect(id, [image]);
+                    } catch (error) { warnings.push(errorText(error)); }
+                }
+                job.done++;
+                this.refreshBusy(id);
             }
             if (this.stopped) return;
+            if (failures.length) this.failures.set(id, failures);
+            const errors = [...failures.map(item => item.error), ...warnings];
+            if (errors.length) notify(errors.join('\n'), 10000, 'error');
             if (images.length) {
                 // A host re-render can dispose the originating mount while uploading.
                 // Resolve a live mount now, then merge with its current content.
@@ -212,7 +252,6 @@ module.exports = class InlineGallery extends Plugin {
                 if (view) await view.recover(batchId);
                 else notify('图片已保存；重新打开原画廊后点击“恢复待插入”。', 8000);
             }
-            if (failures.length) notify(failures.join('\n'), 10000, 'error');
         } catch (error) {
             if (!this.stopped) notify('导入未完成：' + errorText(error) + '。已上传图片可通过“恢复待插入”重试。', 10000, 'error');
         } finally { this.jobs.delete(id); this.refreshBusy(id); }
@@ -229,7 +268,7 @@ module.exports = class InlineGallery extends Plugin {
         for (const views of Array.from(this.views?.values() || [])) {
             for (const view of Array.from(views)) view.dispose?.();
         }
-        this.views?.clear(); this.jobs?.clear(); this.ui?.clear();
+        this.views?.clear(); this.jobs?.clear(); this.failures?.clear(); this.ui?.clear();
         // Recovery data is persisted per upload, not deferred to teardown.
     }
 };
@@ -250,6 +289,11 @@ function notify(message, timeout = 7000, type) {
 function isReadonly(element) {
     return !!(window.siyuan?.config?.readonly || window.siyuan?.isPublish ||
         element?.closest('.protyle-wysiwyg')?.getAttribute('contenteditable') === 'false');
+}
+
+function validReplacement(target, count) {
+    return count === 1 && typeof target?.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(target.id)
+        && !!C.source(target.src);
 }
 
 function validFile(file) {
