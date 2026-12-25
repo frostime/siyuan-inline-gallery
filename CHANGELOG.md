@@ -6,7 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-25
+## [0.5.0] - 2026-12-26
+
+### Added
+
+- 新增网格视图，根据宽度自动排列图片并完整显示内容。
+- 编辑模式支持拖拽排序、按文件名升降序排列、反转顺序、替换单张图片和撤销最近一次移除。
+- 图片快捷菜单支持修改说明、复制单张图片或其 Markdown、替换及移除图片。
+- 可以在预览中滚轮缩放和拖动浏览，关闭后返回最后查看的图片。
+- 接入思源原生插件设置，可指定新画廊的默认布局、大小、间距和说明显示，以及网络图片的默认处理方式。
+- 批量导入显示进度，可重试上一批失败的图片；待恢复的替换不会覆盖已更改的原图。
+
+### Changed
+
+- 主图模式使用固定高度的画框，切换不同比例的图片时缩略图条不再上下跳动。
+- 显示设置根据当前视图调整主图画框、横排图片或网格的大小，并在调节过程中实时预览。
+- 网络图片在链接确认面板中选择下载到工作空间或保留外链。
+
+### Fixed
+
+- 主图模式切换不同比例的图片时，缩略图条和后续内容会上下移动。
 
 ### Changed
 
@@ -58,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 为每个本地路径维护 `custom-data-assets-gallery-*` 块属性，避免资源被误判为未引用。
 - 只读与发布模式下的本地浏览。
 
-[Unreleased]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/frostime/siyuan-inline-gallery/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/frostime/siyuan-inline-gallery/releases/tag/v0.2.0
