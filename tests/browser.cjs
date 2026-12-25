@@ -23,7 +23,7 @@ let PNG;try{({PNG}=require('pngjs'));}catch{({PNG}=require(process.env.CODEX_PRI
   await toolbar.getByRole('button',{name:'编辑',exact:true}).click();
   assert.ok(await p.getByRole('button',{name:'完成',exact:true}).isVisible());
   assert.ok(await p.getByRole('button',{name:'上传图片文件',exact:true}).isHidden());
-  assert.deepEqual(await p.locator('.sig-modes button').evaluateAll(bs=>bs.map(b=>b.getAttribute('aria-label'))),['主图','横排']);
+  assert.deepEqual(await p.locator('.sig-modes button').evaluateAll(bs=>bs.map(b=>b.getAttribute('aria-label'))),['主图','横排','网格']);
   assert.ok(await p.locator('.sig-status').isHidden());assert.equal(await p.getByText('左右滑动浏览',{exact:false}).count(),0);
   // A gallery created by the slash menu stores DEFAULTS, so a default render must open in main-image mode.
   await p.evaluate(()=>render({...C.DEFAULTS,images:[]}));await settle(p);
@@ -184,13 +184,14 @@ let PNG;try{({PNG}=require('pngjs'));}catch{({PNG}=require(process.env.CODEX_PRI
   assert.equal(result.sources[0],'assets/sample-0.svg');assert.match(result.sources[1],/^assets\/upload-/);assert.equal(result.sources[2],'assets/sample-1.svg');
   await p.unroute(remote);
  });
- await run('the edit panel can still keep a remote link without uploading',async p=>{
+ await run('the link confirmation panel can keep a remote link without uploading',async p=>{
   const remote='https://cdn.example.com/external.svg';
   await p.route(remote,route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"/>'}));
-  await p.getByRole('button',{name:'编辑',exact:true}).click();
-  await p.getByRole('button',{name:'保留外链',exact:true}).click();
+  await p.locator('.sig-toolbar').getByRole('button',{name:'添加图片',exact:true}).click();
+  await p.getByRole('button',{name:'添加图片链接',exact:true}).click();
   await p.getByRole('textbox',{name:'图片链接',exact:true}).fill(remote);
   await p.getByRole('button',{name:'识别链接',exact:true}).click();
+  await p.getByRole('checkbox',{name:'保留外链'}).check();
   assert.ok(await p.getByText('1 张网络图片：保留外链').isVisible());
   await p.getByRole('button',{name:'确认添加 1 张',exact:true}).click();
   await p.waitForFunction(()=>model.images.length===1);await finish(p);
@@ -264,6 +265,7 @@ let PNG;try{({PNG}=require('pngjs'));}catch{({PNG}=require(process.env.CODEX_PRI
   assert.ok(await p.locator('.sig-thumbs').evaluate(e=>{const a=e.getBoundingClientRect(),b=e.parentElement.getBoundingClientRect();return Math.abs((a.left+a.right)/2-(b.left+b.right)/2)<1;}));
   assert.equal(await p.locator('.sig-toolbar').evaluate(e=>{const r=e.getBoundingClientRect();return[...e.querySelectorAll('button:not([hidden])')].every(b=>b.getBoundingClientRect().right<=r.right+1);}),true);
  });
+ for(const suite of ['settings','imports','lightbox','editing']) await require('./'+suite+'.cjs')(run);
  fs.writeFileSync(path.join(__dirname,'browser-result.json'),JSON.stringify({status:'passed',tests:report.length,bundleSha256:require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(fixture.root,'dist','index.js'))).digest('hex'),cases:report,environment:'Headless Chromium with exact shipped bundle, mock SiYuan SDK/kernel; not a real SiYuan installation.'},null,2));
  console.log('All '+report.length+' browser tests passed.');
  }finally{await browser.close();server.close();}

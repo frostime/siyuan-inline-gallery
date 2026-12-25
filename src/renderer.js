@@ -4,8 +4,8 @@ const C = require('./core.js');
 const Icons = require('./icons.js');
 const Styles = require('./styles.js');
 
-// Breathing room kept around the lightbox image, in CSS pixels.
-const PORT_PADDING = 32;
+const createEditor = require('./editor.js');
+const showPreview = require('./lightbox.js');
 
 const el = (doc, tag, cls, text) => {
     const node = doc.createElement(tag);
@@ -157,7 +157,7 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     const measured = image => ({...image, ...state.dimensions.get(image.src)});
     const reduced = () => win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    const commit = async (patch, {duringImport = false} = {}) => {
+    const commit = async (patch, {duringImport = false, accepted} = {}) => {
         if (!writable() || saving || (!duringImport && plugin.jobs.has(id))) return false;
         lockSave();
         try {
@@ -166,6 +166,7 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
             if (!writable()) return false;
             if (!setContent(C.serialize(nextModel))) throw new Error('当前画廊无法写入，请检查只读状态后重试。');
             model = nextModel;
+            accepted?.();
             return true;
         } catch (error) { warn(error); return false; }
         finally { unlockSave(); }
@@ -188,10 +189,11 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     // Main-image view is listed (and used) first, matching the default layout.
     const focusButton = button('主图', 'focus', () => setMode('focus'), modes);
     const rowButton = button('横排', 'row', () => setMode('row'), modes);
+    const gridButton = button('网格', 'grid', () => setMode('grid'), modes);
     toolbar.append(modes);
 
     const move = offset => {
-        if (!model.images.length) return;
+        if (!model.images.length || stage.hidden || displayMode === 'grid') return;
         if (displayMode === 'row') {
             stage.scrollBy({left: stage.clientWidth * .8 * offset, behavior: reduced() ? 'auto' : 'smooth'});
             return;
@@ -209,7 +211,26 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     working.setAttribute('role', 'status'); working.setAttribute('aria-label', '正在保存图片'); working.title = '正在保存图片';
     working.append(icon(doc, 'spinner'));
     toolbar.append(working);
+    // A replacement might have been superseded or removed while its upload was pending.
+    // Never overwrite a different asset just because it inherited the same photo ID.
+    function pendingEntries(stale, only) {
+        return Object.entries(plugin.pending).filter(([key, batch]) => {
+            if (batch.blockId !== id || (only && key !== only)) return false;
+            const target = batch.replace;
+            const changed = !!target && !model.images.some(image => image.id === target.id &&
+                (image.src === target.src || image.src === batch.images[0].src));
+            return changed === stale;
+        });
+    }
     const recovery = button('恢复待插入图片', 'recover', () => recover().catch(warn));
+    const conflict = el(doc, 'div', 'sig-undo');
+    conflict.append(el(doc, 'span', '', '原图已移除或更改，未替换'));
+    mutable.push(button('追加为新图片', 'add', () => recover(null, true).catch(warn), conflict, {text: true}));
+    mutable.push(button('忽略待替换图片', 'close', async () => {
+        for (const [key] of pendingEntries(true)) delete plugin.pending[key];
+        try { await plugin.persistPending(); } catch (error) { warn(error); }
+        plugin.refreshBusy(id);
+    }, conflict));
 
     const addOptions = el(doc, 'div', 'sig-add-options');
     addOptions.hidden = true;
@@ -223,7 +244,7 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     button('添加图片链接', 'link', () => {
         const trigger = addMenuTrigger;
         closeAddMenu();
-        openLinkPanel('download', trigger);
+        openLinkPanel(trigger);
     }, addOptions, {text: true});
 
     // One menu serves both the toolbar and the empty-gallery shortcut.
@@ -263,11 +284,14 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         if (disposed) return;
         rowButton.setAttribute('aria-pressed', String(displayMode === 'row'));
         focusButton.setAttribute('aria-pressed', String(displayMode === 'focus'));
-        rowButton.disabled = focusButton.disabled = saving;
+        gridButton.setAttribute('aria-pressed', String(displayMode === 'grid'));
+        rowButton.disabled = focusButton.disabled = gridButton.disabled = saving;
         const count = model.images.length, index = selectedIndex();
-        counter.hidden = displayMode !== 'focus' || !count;
+        counter.hidden = stage.hidden || displayMode !== 'focus' || !count;
         counter.textContent = count ? `${index + 1} / ${count}` : '';
-        if (displayMode === 'row') {
+        if (stage.hidden || displayMode === 'grid') {
+            prev.hidden = next.hidden = true;
+        } else if (displayMode === 'row') {
             const max = Math.max(0, stage.scrollWidth - stage.clientWidth);
             prev.hidden = next.hidden = max < 2;
             prev.disabled = stage.scrollLeft < 2;
@@ -279,6 +303,28 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         }
     }
 
+    const importStatus = el(doc, 'div', 'sig-import-status');
+    importStatus.setAttribute('role', 'status');
+    function syncImport() {
+        const job = plugin.jobs.get(id);
+        const failures = plugin.failures.get(id);
+        importStatus.hidden = !writable() || (!job && !failures?.length);
+        importStatus.replaceChildren();
+        if (importStatus.hidden) return;
+        if (job) {
+            const progress = el(doc, 'progress');
+            progress.max = job.total; progress.value = job.done;
+            importStatus.append(`正在处理图片 ${job.done} / ${job.total} `, progress);
+            return;
+        }
+        const details = el(doc, 'details');
+        details.append(el(doc, 'summary', '', `上次导入有 ${failures.length} 张失败`));
+        for (const failure of failures) details.append(el(doc, 'div', '', `${failure.label}：${failure.error}`));
+        importStatus.append(details);
+        button('重试失败项', 'recover', () => plugin.retryFailed(id), importStatus, {text: true}).disabled = saving;
+        button('忽略失败项', 'close', () => { plugin.failures.delete(id); plugin.refreshBusy(id); }, importStatus);
+    }
+
     function busy() {
         if (disposed) return;
         const active = plugin.jobs.has(id) || saving;
@@ -288,9 +334,11 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         add.parentElement.hidden = !writable();
         if (emptyAdd) emptyAdd.disabled = add.disabled;
         if (add.disabled) closeAddMenu();
+        syncImport();
         syncLinkPanel();
         syncEditMode();
-        recovery.hidden = !writable() || !Object.values(plugin.pending).some(v => v.blockId === id);
+        recovery.hidden = !writable() || !pendingEntries(false).length;
+        conflict.hidden = !writable() || !pendingEntries(true).length;
         recovery.disabled = active || !writable();
         sync();
     }
@@ -300,12 +348,10 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     // "display" tab keeps the gallery visible, because size and gap changes
     // need live feedback; the "images" tab hides it, because reordering and
     // captions do not.
-    const panelEvents = new AbortController(), panelSignal = panelEvents.signal;
-
     const editHead = el(doc, 'div', 'sig-edit-head');
     editHead.append(el(doc, 'span', 'sig-edit-title', `编辑图片画廊 · ${model.images.length} 张`));
     editHead.append(el(doc, 'span', 'sig-spacer'));
-    const finish = button('完成', 'done', () => setEditing(false), editHead, {text: true, signal: panelSignal});
+    const finish = button('完成', 'done', () => setEditing(false), editHead, {text: true});
     mutable.push(finish);
 
     const tabs = el(doc, 'div', 'sig-tabs');
@@ -321,13 +367,14 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         imagesView.hidden = state.editingTab !== 'images';
         displayView.hidden = state.editingTab !== 'display';
         syncEditMode();
-        schedule();
+        if (panel.isConnected && !panel.hidden && !imagesView.hidden) editor.locate();
+        sync(); schedule();
     };
     const tab = (label, name) => {
         const node = el(doc, 'button', 'sig-tab', label);
         node.type = 'button';
         node.setAttribute('role', 'tab');
-        node.addEventListener('click', () => selectTab(name), {signal: panelSignal});
+        node.addEventListener('click', () => selectTab(name), {signal});
         tabs.append(node);
         return node;
     };
@@ -348,7 +395,8 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         closeLinkPanel();
         state.editing = value;
         syncEditMode();
-        schedule();
+        if (value && !imagesView.hidden) editor.locate();
+        sync(); schedule();
         if (disposed) return;
         (value ? finish : edit).focus({preventScroll: true});
     }
@@ -359,8 +407,11 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     const sizeValue = el(doc, 'span', 'sig-size-value', Math.round(model.size * 100) + '%');
     size.type = 'range'; size.min = '.6'; size.max = '1.5'; size.step = '.05'; size.value = model.size;
     size.setAttribute('aria-label', '图片大小');
-    size.addEventListener('input', () => { sizeValue.textContent = Math.round(Number(size.value) * 100) + '%'; }, {signal});
-    size.addEventListener('change', () => commit({size: Number(size.value)}), {signal});
+    const previewSize = () => { sizeValue.textContent = Math.round(Number(size.value) * 100) + '%'; schedule(); };
+    size.addEventListener('input', previewSize, {signal});
+    size.addEventListener('change', async () => {
+        if (!await commit({size: Number(size.value)})) { size.value = model.size; previewSize(); }
+    }, {signal});
     sizeLabel.append(size, sizeValue);
     settings.append(sizeLabel);
     mutable.push(size);
@@ -369,7 +420,11 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     const gap = el(doc, 'input', 'sig-number');
     gap.type = 'number'; gap.min = 0; gap.max = 32; gap.value = model.gap;
     gap.setAttribute('aria-label', '图片间距');
-    gap.addEventListener('change', () => commit({gap: C.clamp(gap.value, 0, 32, 16)}), {signal});
+    gap.addEventListener('input', schedule, {signal});
+    gap.addEventListener('change', async () => {
+        gap.value = C.clamp(gap.valueAsNumber, 0, 32, model.gap);
+        if (!await commit({gap: Number(gap.value)})) { gap.value = model.gap; schedule(); }
+    }, {signal});
     gapLabel.append(gap);
     settings.append(gapLabel);
     mutable.push(gap);
@@ -377,53 +432,16 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     const captionLabel = el(doc, 'label', 'sig-field', '显示说明');
     const captions = el(doc, 'input');
     captions.type = 'checkbox'; captions.checked = model.captions;
-    captions.addEventListener('change', () => commit({captions: captions.checked}), {signal});
+    captions.addEventListener('change', async () => {
+        if (!await commit({captions: captions.checked})) captions.checked = model.captions;
+    }, {signal});
     captionLabel.append(captions);
     settings.append(captionLabel);
     mutable.push(captions);
     displayView.append(settings);
 
     const listSection = el(doc, 'section', 'sig-edit-section');
-    const list = el(doc, 'div', 'sig-list');
-    listSection.append(list);
     imagesView.append(listSection);
-
-    model.images.forEach((image, index) => {
-        const item = el(doc, 'div', 'sig-item');
-        const thumb = el(doc, 'img', 'sig-edit-thumb');
-        thumb.src = imageURL(image.src); thumb.alt = ''; thumb.loading = 'lazy';
-        const fields = el(doc, 'div', 'sig-edit-fields');
-        fields.append(el(doc, 'span', 'sig-filename', image.name || image.src.split('/').pop()));
-        const alt = el(doc, 'input', 'sig-alt');
-        alt.value = image.alt;
-        alt.placeholder = '添加图片说明';
-        alt.setAttribute('aria-label', `第 ${index + 1} 张图片说明`);
-        alt.addEventListener('change', () => commit({images: model.images.map(x => x.id === image.id ? {...x, alt: alt.value} : x)}), {signal});
-        fields.append(alt);
-        mutable.push(alt);
-        const actions = el(doc, 'div', 'sig-item-actions');
-        const shift = offset => {
-            const images = [...model.images];
-            const from = images.findIndex(x => x.id === image.id);
-            const to = from + offset;
-            if (to < 0 || to >= images.length) return;
-            [images[from], images[to]] = [images[to], images[from]];
-            commit({images});
-        };
-        const up = button('向前移动', 'up', () => shift(-1), actions);
-        const down = button('向后移动', 'down', () => shift(1), actions);
-        const remove = button('从画廊移除，保留资源文件', 'remove', () => commit({images: model.images.filter(x => x.id !== image.id)}), actions);
-        up.dataset.edge = String(index === 0);
-        down.dataset.edge = String(index === model.images.length - 1);
-        mutable.push(up, down, remove);
-        item.append(thumb, fields, actions);
-        list.append(item);
-    });
-
-    const externalActions = el(doc, 'div', 'sig-actions');
-    const keepExternal = button('保留外链', 'link', () => openLinkPanel('keep', keepExternal), externalActions, {text: true, signal: panelSignal});
-    mutable.push(keepExternal);
-    listSection.append(externalActions);
 
     // ── Link import: recognize first, make changes only after confirmation ───
     const linkPanel = el(doc, 'section', 'sig-link-panel');
@@ -444,6 +462,15 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     linkSummary.append(linkTotal, linkCounts);
     const linkWarning = el(doc, 'p', 'sig-link-warning');
     linkWarning.setAttribute('role', 'status');
+    const remoteChoice = el(doc, 'label', 'sig-field');
+    const keepExternal = el(doc, 'input');
+    keepExternal.type = 'checkbox';
+    remoteChoice.append(keepExternal, '保留外链');
+    linkSummary.append(remoteChoice);
+    keepExternal.addEventListener('change', () => {
+        state.linkMode = keepExternal.checked ? 'keep' : 'download';
+        syncLinkPanel();
+    }, {signal});
     const linkActions = el(doc, 'div', 'sig-actions sig-link-actions');
     linkPanel.append(linkHead, links, linkHelp, linkSummary, linkWarning, linkActions);
 
@@ -474,8 +501,8 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         syncLinkPanel();
     }, {signal});
 
-    function openLinkPanel(mode, returnFocus) {
-        state.linkMode = mode;
+    function openLinkPanel(returnFocus) {
+        state.linkMode = plugin.defaults.keepRemote ? 'keep' : 'download';
         recognizedLinks = null;
         linkReturnFocus = returnFocus;
         syncLinkPanel();
@@ -495,7 +522,9 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         const refs = recognizedLinks?.refs || [];
         const reviewing = refs.length > 0;
         const keep = state.linkMode === 'keep';
-        linkTitle.textContent = keep ? '保留外链' : '添加图片链接';
+        linkTitle.textContent = '添加图片链接';
+        keepExternal.disabled = active;
+        keepExternal.checked = keep;
         links.rows = Math.min(4, Math.max(2, links.value.split('\n').length));
         links.readOnly = reviewing;
         links.disabled = active;
@@ -507,6 +536,7 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         if (reviewing) {
             const localCount = refs.filter(ref => ref.src.startsWith('assets/')).length;
             const remoteCount = refs.length - localCount;
+            remoteChoice.hidden = !remoteCount;
             linkTotal.textContent = `将添加 ${refs.length} 张图片`;
             linkCounts.replaceChildren();
             if (localCount) linkCounts.append(el(doc, 'li', '', `${localCount} 张思源已有图片：直接引用`));
@@ -528,8 +558,9 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     exportSection.append(el(doc, 'h3', '', '导出'));
     const exportActions = el(doc, 'div', 'sig-actions');
     const exportOutput = el(doc, 'div');
-    const copyMarkdown = async () => {
-        const text = C.markdown(model.images);
+    const singleOutput = el(doc, 'div');
+    const copyMarkdown = async (images = model.images) => {
+        const text = C.markdown(images);
         try {
             await win.navigator.clipboard.writeText(text);
             if (!disposed) notice('已复制 Markdown');
@@ -540,16 +571,39 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
             area.setAttribute('aria-label', '图片 Markdown');
             const box = el(doc, 'div', 'sig-output');
             box.append(el(doc, 'p', '', '剪贴板不可用，请手动复制下面的内容'), area);
-            exportOutput.replaceChildren(box);
+            const output = imagesView.hidden || panel.hidden ? singleOutput : exportOutput;
+            button('关闭手动复制', 'close', () => box.remove(), box);
+            output.replaceChildren(box);
             area.focus(); area.select();
             if (doc.execCommand?.('copy')) notice('已复制 Markdown');
             else warn(new Error('剪贴板不可用，请手动复制下面的 Markdown。'));
         }
     };
-    mutable.push(button('复制为 Markdown', 'copy', () => { copyMarkdown().catch(warn); }, exportActions, {text: true, signal: panelSignal}));
+    mutable.push(button('复制为 Markdown', 'copy', () => { copyMarkdown().catch(warn); }, exportActions, {text: true}));
     exportSection.append(exportActions, exportOutput);
     imagesView.append(exportSection);
 
+    const replacement = el(doc, 'input', 'sig-hidden sig-replace');
+    replacement.type = 'file'; replacement.accept = 'image/*';
+    replacement.addEventListener('change', () => {
+        const file = replacement.files[0];
+        replacement.value = '';
+        const target = model.images.find(x => x.id === replacement.dataset.target);
+        if (file && target && writable()) {
+            plugin.importImages(id, {files: [file], refs: [], replace: {id: target.id, src: target.src}});
+        }
+    }, {signal});
+    const editor = createEditor({
+        doc, root, section: listSection, images: model.images, captions: model.captions, state, signal,
+        button, el, icon, imageURL, mutable, writable, commit, copyMarkdown,
+        replace(imageId) { replacement.dataset.target = imageId; replacement.click(); },
+        async copyImage(image) {
+            try {
+                await copyBitmap(image);
+                notice('已复制图片');
+            } catch (error) { warn(copyFailure(win, error)); }
+        },
+    });
     selectTab(state.editingTab);
 
     // ── Stage: rendered cards and layout math ────────────────────────────────
@@ -558,7 +612,7 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     const photo = (image, index, scope, captionClass = '') => {
         const card = el(doc, 'figure', 'sig-card');
         card.dataset.imageId = image.id;
-        const openButton = button(`放大第 ${index + 1} 张图片`, '', () => openLightbox(index, openButton), card, {signal: scope});
+        const openButton = button(`放大第 ${index + 1} 张图片`, '', () => openLightbox(index), card, {signal: scope});
         openButton.className = 'sig-photo';
         const img = el(doc, 'img');
         img.alt = image.alt || image.name || `图片 ${index + 1}`;
@@ -578,12 +632,14 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         expand.append(icon(doc, 'expand'));
         openButton.append(img, expand);
         card.append(openButton);
+        editor.attach(card, index, scope);
         // An empty caption still occupies its slot: that is what keeps images aligned.
         if (model.captions) card.append(el(doc, 'figcaption', captionClass, image.alt));
         return card;
     };
 
     function renderStage() {
+        editor.close();
         if (emptyAdd && addMenuTrigger === emptyAdd) closeAddMenu();
         emptyAdd = null;
         stageEvents.abort();
@@ -591,14 +647,15 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
         const scope = stageEvents.signal;
         stage.replaceChildren();
         stage.dataset.layout = displayMode;
-        stage.setAttribute('aria-label', displayMode === 'row' ? '横排图片' : '主图与缩略图');
-        stage.style.setProperty('--sig-gap', model.gap + 'px');
+        gapLabel.hidden = displayMode === 'focus';
+        sizeLabel.firstChild.textContent = {focus: '画框高度', row: '图片高度', grid: '网格大小'}[displayMode];
+        stage.setAttribute('aria-label', {row: '横排图片', grid: '图片网格', focus: '主图与缩略图'}[displayMode]);
         if (!model.images.length) {
             const empty = el(doc, 'div', 'sig-empty');
             emptyAdd = addTrigger(empty, scope);
             emptyAdd.disabled = add.disabled;
             stage.append(empty);
-        } else if (displayMode === 'row') {
+        } else if (displayMode !== 'focus') {
             model.images.forEach((image, index) => stage.append(photo(image, index, scope, '')));
         } else {
             const image = selected();
@@ -633,8 +690,12 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     function layout() {
         if (disposed || !stage.clientWidth) return;
         const width = stage.clientWidth;
-        if (displayMode === 'row') {
-            const boxes = C.rowFrames(model.images.map(measured), width, model.size);
+        const scale = size.valueAsNumber;
+        stage.style.setProperty('--sig-gap', C.clamp(gap.valueAsNumber, 0, 32, model.gap) + 'px');
+        if (displayMode === 'grid') {
+            stage.style.setProperty('--sig-cell', Math.round(208 * scale) + 'px');
+        } else if (displayMode === 'row') {
+            const boxes = C.rowFrames(model.images.map(measured), width, scale);
             stage.querySelectorAll(':scope > .sig-card').forEach((card, index) => {
                 const box = boxes[index];
                 if (!box) return;
@@ -645,9 +706,7 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
             // scroll position is meaningful only right after such a re-render.
             if (restoreRow) { stage.scrollLeft = state.scroll || 0; restoreRow = false; }
         } else if (model.images.length) {
-            const img = selected();
-            const box = C.focusFrame(measured(img), width, model.size);
-            stage.querySelector('.sig-main .sig-photo').style.height = box.height + 'px';
+            stage.querySelector('.sig-main .sig-photo').style.height = C.focusHeight(width, scale) + 'px';
             const strip = stage.querySelector('.sig-thumbs');
             const active = strip.querySelector('[aria-pressed="true"]');
             // Center the active thumbnail in the strip.
@@ -657,144 +716,61 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
     }
 
     // ── Lightbox viewer ──────────────────────────────────────────────────────
-    function openLightbox(start, trigger) {
-        if (disposed || root.querySelector('dialog')) return;
-        const controller = new AbortController(), dialogSignal = controller.signal;
-        const dialog = el(doc, 'dialog', 'sig-lightbox');
-        dialog.setAttribute('aria-label', '图片预览');
-        const shell = el(doc, 'div', 'sig-lightbox-shell');
-        const top = el(doc, 'div', 'sig-lightbox-top');
-        const count = el(doc, 'span', 'sig-counter');
-        const percent = el(doc, 'span', 'sig-zoom-value');
-        top.append(count, el(doc, 'span', 'sig-spacer'));
-        let current = start, scale = 1, fit = true, zoomFrame = 0;
-        const port = el(doc, 'div', 'sig-lightbox-port');
-        const img = el(doc, 'img', 'sig-lightbox-image');
-        const caption = el(doc, 'div', 'sig-lightbox-caption');
-        img.draggable = false; img.referrerPolicy = 'no-referrer';
-        port.append(img);
-
-        const paint = () => {
-            if (disposed || !dialog.open) return;
-            const stored = measured(model.images[current]);
-            const imageWidth = img.naturalWidth || stored.width || 800;
-            const imageHeight = img.naturalHeight || stored.height || 600;
-            if (fit) scale = Math.min(
-                Math.max(1, port.clientWidth - PORT_PADDING) / imageWidth,
-                Math.max(1, port.clientHeight - PORT_PADDING) / imageHeight);
-            scale = C.clamp(scale, .05, 12, 1);
-            img.style.width = imageWidth * scale + 'px';
-            img.style.height = imageHeight * scale + 'px';
-            img.style.marginInline = imageWidth * scale < port.clientWidth - PORT_PADDING ? 'auto' : '0';
-            img.style.alignSelf = imageHeight * scale < port.clientHeight - PORT_PADDING ? 'center' : 'flex-start';
-            percent.textContent = Math.round(scale * 100) + '%';
-            fitButton.setAttribute('aria-pressed', String(fit));
-        };
-        const deferPaint = () => { if (!zoomFrame) zoomFrame = win.requestAnimationFrame(() => { zoomFrame = 0; paint(); }); };
-
-        button('缩小', 'minus', () => { fit = false; scale *= .8; paint(); }, top, {signal: dialogSignal});
-        top.append(percent);
-        button('放大', 'add', () => { fit = false; scale *= 1.25; paint(); }, top, {signal: dialogSignal});
-        const fitButton = button('适应窗口', 'fit', () => { fit = true; paint(); }, top, {signal: dialogSignal});
-        button('100%', '', () => { fit = false; scale = 1; paint(); }, top, {signal: dialogSignal, text: true});
-        // Copy feedback belongs inside the dialog: a modal makes the toolbar
-        // status element behind it unreachable and invisible.
-        const copyNote = el(doc, 'span', 'sig-copy-note');
-        copyNote.setAttribute('role', 'status'); copyNote.setAttribute('aria-live', 'polite');
-        top.append(copyNote);
-        let copyTimer = 0, copying = false;
-        const say = (text, failed) => {
-            clearTimeout(copyTimer);
-            copyNote.classList.toggle('sig-error', !!failed);
-            copyNote.textContent = text;
-            if (!failed) copyTimer = setTimeout(() => { copyNote.textContent = ''; }, 2500);
-        };
-        // Copying does not disable the button: a disabled element loses focus and
-        // the arrow keys would stop reaching the dialog. Re-entry is blocked instead.
-        const copyImage = async () => {
-            if (copying) return;
-            copying = true;
-            say('正在复制…');
-            try {
-                if (!win.navigator.clipboard?.write || typeof win.ClipboardItem !== 'function') {
-                    throw new Error('当前环境不支持写入图片剪贴板');
-                }
-                const image = model.images[current];
-                const blob = await clipboardImage(win, doc, imageURL(image.src));
-                await win.navigator.clipboard.write([new win.ClipboardItem({[blob.type]: blob})]);
-                say('已复制图片');
-            } catch (error) { say(copyFailure(win, error), true); }
-            finally { copying = false; }
-        };
-        button('复制图片', 'copy', () => { copyImage(); }, top, {signal: dialogSignal});
-        const close = button('关闭预览', 'close', () => dialog.close(), top, {signal: dialogSignal});
-        const nav = el(doc, 'div', 'sig-lightbox-nav');
-        const show = () => {
-            const image = model.images[current];
-            count.textContent = `${current + 1} / ${model.images.length}`;
-            caption.textContent = image.alt;
-            caption.hidden = !image.alt;
-            img.alt = image.alt || image.name || `图片 ${current + 1}`;
-            img.src = imageURL(image.src);
-            fit = true;
-            port.scrollTop = port.scrollLeft = 0;
-            deferPaint();
-        };
-        const advance = offset => { current = (current + offset + model.images.length) % model.images.length; show(); };
-        button('上一张', 'prev', () => advance(-1), nav, {signal: dialogSignal});
-        button('下一张', 'next', () => advance(1), nav, {signal: dialogSignal});
-        nav.hidden = model.images.length < 2;
-        shell.append(top, port, caption, nav);
-        dialog.append(shell);
-        root.append(dialog);
-        img.addEventListener('load', deferPaint, {signal: dialogSignal});
-        dialog.addEventListener('keydown', event => {
-            event.stopPropagation();
-            if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
-                event.preventDefault();
-                advance(event.key === 'ArrowRight' ? 1 : -1);
-            }
-        }, {signal: dialogSignal});
-        dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); }, {signal: dialogSignal});
-        const observer = win.ResizeObserver ? new win.ResizeObserver(deferPaint) : null;
-        observer?.observe(port);
-        if (!observer) win.addEventListener('resize', deferPaint, {signal: dialogSignal});
-        dialog.addEventListener('close', () => {
-            controller.abort();
-            observer?.disconnect();
-            win.cancelAnimationFrame(zoomFrame);
-            clearTimeout(copyTimer);
-            dialog.remove();
-            if (!disposed) trigger.focus({preventScroll: true});
-        }, {once: true});
-        try {
-            dialog.showModal(); show(); close.focus();
-        } catch (error) {
-            controller.abort(); observer?.disconnect(); dialog.remove(); warn(error);
+    async function copyBitmap(image) {
+        if (!win.navigator.clipboard?.write || typeof win.ClipboardItem !== 'function') {
+            throw new Error('当前环境不支持写入图片剪贴板');
         }
+        const blob = await clipboardImage(win, doc, imageURL(image.src));
+        await win.navigator.clipboard.write([new win.ClipboardItem({[blob.type]: blob})]);
     }
 
-    const recover = async only => {
+    function openLightbox(start) {
+        showPreview({
+            doc, win, root, button, el, images: model.images, measured, imageURL, copyBitmap, copyFailure,
+            isDisposed: () => disposed, warn,
+            onClose(index) {
+                state.activeId = model.images[index].id;
+                if (displayMode === 'focus') { renderStage(); sync(); }
+                const card = stage.querySelector(`[data-image-id="${state.activeId}"]`);
+                card?.querySelector('.sig-photo')?.focus({preventScroll: true});
+                if (displayMode !== 'focus' && index !== start) card?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+            },
+        }, start);
+    }
+
+    const recover = async (only, appendStale = false) => {
         // setContent coalesces same-turn writes in SiYuan. Never race an import
         // against a mode/settings save using an earlier images snapshot.
         if (saving) {
             await saveFinished;
             if (disposed) {
                 const live = Array.from(plugin.views.get(id) || []).find(v => v !== view && v.writable());
-                return live?.recover(only);
+                return live?.recover(only, appendStale);
             }
         }
         if (!writable()) throw new Error('当前画廊只读');
-        const entries = Object.entries(plugin.pending).filter(([key, v]) => v.blockId === id && (!only || key === only));
+        const entries = pendingEntries(appendStale, only);
         const additions = entries.flatMap(([, v]) => v.images || []);
         if (!additions.length) return;
         lockSave();
         try {
             await plugin.protect(id, additions);
             if (!writable()) return;
-            const known = new Set(model.images.map(x => x.id));
-            const unique = additions.filter(x => { if (known.has(x.id)) return false; known.add(x.id); return true; });
-            const nextModel = C.normalize({...model, images: [...model.images, ...unique]});
+            const images = model.images.slice();
+            const known = new Set(images.map(x => x.id));
+            for (const [, batch] of entries) {
+                if (batch.replace && !appendStale) {
+                    const index = images.findIndex(x => x.id === batch.replace.id);
+                    const {id, alt} = images[index];
+                    images[index] = {...batch.images[0], id, alt};
+                } else {
+                    for (const image of batch.images) {
+                        if (known.has(image.id)) continue;
+                        images.push(image); known.add(image.id);
+                    }
+                }
+            }
+            const nextModel = C.normalize({...model, images});
             if (!setContent(C.serialize(nextModel))) throw new Error('插入被拒绝，图片仍在待恢复列表中。');
             model = nextModel;
             for (const [key] of entries) delete plugin.pending[key];
@@ -838,14 +814,15 @@ module.exports = function renderGallery(plugin, {element, content, setContent}) 
             else closeLinkPanel({restoreFocus: true});
             return;
         }
-        if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.target.closest('input,textarea,select,dialog,.sig-panel,.sig-modes,.sig-add-group,.sig-link-panel')) return;
+        if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.target.closest('input,textarea,select,dialog,.sig-photo-menu,.sig-panel,.sig-modes,.sig-add-group,.sig-link-panel')) return;
         event.preventDefault();
         move(event.key === 'ArrowRight' ? 1 : -1);
     }, {signal});
 
-    root.append(toolbar, picker, linkPanel, panel, stage, status);
+    root.append(toolbar, picker, replacement, importStatus, conflict, linkPanel, singleOutput, panel, stage, status);
     shadow.append(root);
     renderStage(); busy();
+    if (!panel.hidden && !imagesView.hidden) editor.locate();
 
     const observer = win.ResizeObserver ? new win.ResizeObserver(schedule) : null;
     observer?.observe(root);
